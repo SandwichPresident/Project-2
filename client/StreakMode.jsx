@@ -168,4 +168,4 @@ const StreakMode = ({ onAccountUpdate }) => {
     );
 };
 
-module.exports = StreakMode;
+export default StreakMode;

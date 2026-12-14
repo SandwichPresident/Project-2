@@ -1,5 +1,5 @@
 const helper = require('./helper.js');
-const StreakMode = require('./StreakMode.jsx');
+import StreakMode from './StreakMode.jsx';
 const React = require('react');
 const { useState, useEffect } = React;
 const { createRoot } = require('react-dom/client');
