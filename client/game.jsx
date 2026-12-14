@@ -1,4 +1,5 @@
 const helper = require('./helper.js');
+const StreakMode = require('./StreakMode.jsx');
 const React = require('react');
 const { useState, useEffect } = React;
 const { createRoot } = require('react-dom/client');
@@ -391,6 +392,13 @@ const App = () => {
                 </button>
                 <button
                     type="button"
+                    className={`tabBtn ${activeTab === 'streak' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('streak')}
+                >
+                    Timed Streak
+                </button>
+                <button
+                    type="button"
                     className={`tabBtn ${activeTab === 'create' ? 'active' : ''}`}
                     onClick={() => setActiveTab('create')}
                 >
@@ -432,6 +440,17 @@ const App = () => {
                         }}
                     />
                 </div>
+            )}
+
+            {activeTab === 'streak' && (
+                <StreakMode
+                    onAccountUpdate={(updatedAcc) => {
+                        if (updatedAcc) {
+                            setAccount(updatedAcc);
+                        }
+                        setRefreshKey((prev) => prev + 1);
+                    }}
+                />
             )}
 
             {activeTab === 'create' && (
