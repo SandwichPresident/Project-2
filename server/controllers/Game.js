@@ -140,6 +140,36 @@ const createPrompt = async (req, res) => {
     }
 };
 
+const recalculateRarities = (answers) => {
+    const sorted = [...answers].sort((a, b) => {
+        if (b.pickCount !== a.pickCount) {
+            return b.pickCount - a.pickCount;
+        }
+        return a.rank - b.rank;
+    });
+
+    const total = sorted.length;
+
+    sorted.forEach((ans, index) => {
+        const rank = index + 1;
+        const ratio = rank / total;
+
+        let tier = 'Common';
+        if (ratio > 0.75) {
+            tier = 'Abyssal';
+        } else if (ratio > 0.5) {
+            tier = 'Rare';
+        } else if (ratio > 0.25) {
+            tier = 'Uncommon';
+        }
+
+        ans.rank = rank;
+        ans.tier = tier;
+        ans.points = Math.max(10, Math.round(ratio * 100));
+    });
+};
+
+
 const submitAnswer = async (req, res) => {
     const promptId = req.body.promptId ? `${req.body.promptId}`.trim() : '';
     const rawAnswer = req.body.answer ? `${req.body.answer}`.trim() : '';
@@ -171,7 +201,27 @@ const submitAnswer = async (req, res) => {
             });
         }
 
+        
+        const alreadyPlayedPrompt = await Score.exists({
+            owner: req.session.account._id,
+            promptId: prompt._id,
+        }).exec();
+
+        if (alreadyPlayedPrompt) {
+            return res.status(400).json({
+                error: 'You have already completed this prompt! Try another question.',
+            });
+        }
+
         matchedOption.pickCount += 1;
+
+        const earnedPoints = matchedOption.points;
+        const earnedTier = matchedOption.tier;
+        const earnedRank = matchedOption.rank;
+
+        recalculateRarities(prompt.answers);
+        prompt.markModified('answers');
+
         await prompt.save();
 
         const newScore = new Score({
@@ -180,14 +230,14 @@ const submitAnswer = async (req, res) => {
             promptId: prompt._id,
             question: prompt.question,
             submittedAnswer: matchedOption.text,
-            tier: matchedOption.tier,
-            points: matchedOption.points,
+            tier: earnedTier,
+            points: earnedPoints,
         });
         await newScore.save();
 
         const updatedAccount = await Account.findByIdAndUpdate(
             req.session.account._id,
-            { $inc: { totalScore: matchedOption.points, gamesPlayed: 1 } },
+            { $inc: { totalScore: earnedPoints, gamesPlayed: 1 } },
             { new: true },
         ).exec();
 
@@ -198,10 +248,10 @@ const submitAnswer = async (req, res) => {
         return res.status(201).json({
             valid: true,
             matchedAnswer: matchedOption.text,
-            rank: matchedOption.rank,
+            rank: earnedRank,
             totalOptions: prompt.answers.length,
-            tier: matchedOption.tier,
-            points: matchedOption.points,
+            tier: earnedTier,
+            points: earnedPoints,
             pickCount: matchedOption.pickCount,
             account: req.session.account,
         });
