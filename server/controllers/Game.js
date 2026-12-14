@@ -284,10 +284,221 @@ const getLeaderboard = async (req, res) => {
     }
 };
 
+
+const ROUND_DURATION_MS = 30 * 1000; // 30 seconds per prompt
+
+const getStreakMultiplier = (streakCount) => {
+    // 1st hit = 1.0x, 2nd = 1.25x, 3rd = 1.5x ... capped at 2.5x
+    return Math.min(2.5, 1 + Math.max(0, streakCount - 1) * 0.25);
+};
+
+const pickNextStreakPrompt = async (excludePromptIds = []) => {
+    const filter = { isPrivate: false };
+    if (excludePromptIds.length > 0) {
+        filter._id = { $nin: excludePromptIds };
+    }
+
+    const candidates = await Prompt.find(filter).lean().exec();
+    if (candidates.length === 0) {
+        return null;
+    }
+
+    const randomIndex = Math.floor(Math.random() * candidates.length);
+    return candidates[randomIndex];
+};
+
+const startStreak = async (req, res) => {
+    try {
+        const publicCount = await Prompt.countDocuments({ isPrivate: false }).exec();
+        if (publicCount === 0) {
+            await seedStarterPrompts(req.session.account._id);
+        }
+
+        const nextPrompt = await pickNextStreakPrompt();
+        if (!nextPrompt) {
+            return res.status(404).json({ error: 'No public prompts available for Streak Mode!' });
+        }
+
+        const now = Date.now();
+        req.session.streak = {
+            active: true,
+            count: 0,
+            totalRunPoints: 0,
+            currentPromptId: `${nextPrompt._id}`,
+            seenPromptIds: [`${nextPrompt._id}`],
+            expiresAt: now + ROUND_DURATION_MS,
+        };
+
+        return res.json({
+            prompt: {
+                _id: nextPrompt._id,
+                question: nextPrompt.question,
+                category: nextPrompt.category,
+                answerCount: nextPrompt.answers.length,
+            },
+            streak: {
+                count: 0,
+                multiplier: 1,
+                totalRunPoints: 0,
+                expiresAt: req.session.streak.expiresAt,
+                durationMs: ROUND_DURATION_MS,
+            },
+        });
+    } catch (err) {
+        console.log(err);
+        return res.status(500).json({ error: 'Error starting timed streak!' });
+    }
+};
+
+const submitStreakAnswer = async (req, res) => {
+    const rawAnswer = req.body.answer ? `${req.body.answer}`.trim() : '';
+    const streakState = req.session.streak;
+
+    if (!streakState || !streakState.active || !streakState.currentPromptId) {
+        return res.status(400).json({ error: 'No active streak! Start a new streak run first.' });
+    }
+
+    if (!rawAnswer) {
+        return res.status(400).json({ error: 'Enter an answer before time runs out!' });
+    }
+
+    const now = Date.now();
+    if (now > streakState.expiresAt) {
+        const finalStreak = streakState.count;
+        const finalRunPoints = streakState.totalRunPoints;
+        req.session.streak = null;
+
+        return res.json({
+            valid: false,
+            expired: true,
+            streakBroken: true,
+            finalStreak,
+            finalRunPoints,
+            message: `Time's up! Your streak ended at ${finalStreak} (${finalRunPoints} pts).`,
+        });
+    }
+
+    try {
+        const prompt = await Prompt.findById(streakState.currentPromptId).exec();
+        if (!prompt) {
+            req.session.streak = null;
+            return res.status(404).json({ error: 'Prompt not found! Streak reset.' });
+        }
+
+        const normalized = rawAnswer.toLowerCase();
+        const matchedOption = prompt.answers.find(
+            (opt) => opt.text.toLowerCase() === normalized,
+        );
+
+        if (!matchedOption) {
+            const finalStreak = streakState.count;
+            const finalRunPoints = streakState.totalRunPoints;
+            req.session.streak = null;
+
+            return res.json({
+                valid: false,
+                streakBroken: true,
+                submittedAnswer: rawAnswer,
+                finalStreak,
+                finalRunPoints,
+                message: `"${rawAnswer}" is not on the list! Streak ended at ${finalStreak}.`,
+            });
+        }
+
+        // Update pick count & dynamic rarities
+        matchedOption.pickCount += 1;
+        const basePoints = matchedOption.points;
+        const earnedTier = matchedOption.tier;
+        const earnedRank = matchedOption.rank;
+
+        recalculateRarities(prompt.answers);
+        prompt.markModified('answers');
+        await prompt.save();
+
+        // Advance streak & calculate multiplied score
+        const newStreakCount = streakState.count + 1;
+        const multiplier = getStreakMultiplier(newStreakCount);
+        const earnedPoints = Math.round(basePoints * multiplier);
+
+        const newScore = new Score({
+            owner: req.session.account._id,
+            username: req.session.account.username,
+            promptId: prompt._id,
+            question: prompt.question,
+            submittedAnswer: matchedOption.text,
+            tier: earnedTier,
+            points: earnedPoints,
+        });
+        await newScore.save();
+
+        const updatedAccount = await Account.findByIdAndUpdate(
+            req.session.account._id,
+            { $inc: { totalScore: earnedPoints, gamesPlayed: 1 } },
+            { new: true },
+        ).exec();
+
+        if (updatedAccount) {
+            req.session.account = Account.toAPI(updatedAccount);
+        }
+
+        // Load next unseen prompt (or reset seen list if player cycled through all prompts)
+        let nextPrompt = await pickNextStreakPrompt(streakState.seenPromptIds);
+        let updatedSeenIds = [...streakState.seenPromptIds];
+
+        if (!nextPrompt) {
+            updatedSeenIds = [];
+            nextPrompt = await pickNextStreakPrompt([]);
+        }
+
+        updatedSeenIds.push(`${nextPrompt._id}`);
+        const nextExpiresAt = Date.now() + ROUND_DURATION_MS;
+
+        req.session.streak = {
+            active: true,
+            count: newStreakCount,
+            totalRunPoints: streakState.totalRunPoints + earnedPoints,
+            currentPromptId: `${nextPrompt._id}`,
+            seenPromptIds: updatedSeenIds,
+            expiresAt: nextExpiresAt,
+        };
+
+        return res.status(201).json({
+            valid: true,
+            matchedAnswer: matchedOption.text,
+            rank: earnedRank,
+            totalOptions: prompt.answers.length,
+            tier: earnedTier,
+            basePoints,
+            multiplier,
+            points: earnedPoints,
+            account: req.session.account,
+            streak: {
+                count: newStreakCount,
+                multiplier,
+                totalRunPoints: req.session.streak.totalRunPoints,
+                expiresAt: nextExpiresAt,
+                durationMs: ROUND_DURATION_MS,
+            },
+            nextPrompt: {
+                _id: nextPrompt._id,
+                question: nextPrompt.question,
+                category: nextPrompt.category,
+                answerCount: nextPrompt.answers.length,
+            },
+        });
+    } catch (err) {
+        console.log(err);
+        return res.status(500).json({ error: 'Error evaluating streak answer!' });
+    }
+};
+
+
 module.exports = {
     gamePage,
     getPrompts,
     createPrompt,
     submitAnswer,
     getLeaderboard,
+    startStreak,
+    submitStreakAnswer,
 };

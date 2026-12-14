@@ -17,6 +17,8 @@ const router = (app) => {
     app.post('/createPrompt', mid.requiresLogin, controllers.Game.createPrompt);
     app.post('/submitAnswer', mid.requiresLogin, controllers.Game.submitAnswer);
     app.get('/getLeaderboard', mid.requiresLogin, controllers.Game.getLeaderboard);
+    app.post('/startStreak', mid.requiresLogin, controllers.Game.startStreak);
+    app.post('/submitStreakAnswer', mid.requiresLogin, controllers.Game.submitStreakAnswer);
 
     // Root & 404 handler
     app.get('/', mid.requiresSecure, mid.requiresLogout, controllers.Account.loginPage);
