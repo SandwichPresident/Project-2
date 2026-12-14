@@ -47,28 +47,36 @@ Deployment: Heroku
 Project Structure
 
 ├── client/                 # React frontend source (game.jsx, StreakMode.jsx, login.jsx, helper.js)
+
 ├── hosted/                 # Compiled Webpack bundles & CSS assets
+
 ├── server/
+
 │   ├── controllers/        # Account and Game route handlers (rarity logic, streak mode)
+
 │   ├── middleware/         # Authentication & HTTPS enforcement middleware
+
 │   ├── models/             # Mongoose schemas (Account, Prompt, Score)
+
 │   ├── app.js              # Express & Redis session configuration
+
 │   └── router.js           # Application endpoints
+
 ├── views/                  # Handlebars templates
+
 ├── package.json
+
 └── webpack.config.js
 
 
 Local Setup & Installation
 
 Clone the repository:
-
 git clone <your-github-repo-url>
 cd <repo-folder>
 
 
 Install dependencies:
-
 npm install
 
 
@@ -82,7 +90,6 @@ PORT=3000
 
 
 Build the client bundle & start the server:
-
 npm run build
 npm start
 
